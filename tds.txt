@@ -1,0 +1,87 @@
+#include <DS18B20.h>
+
+#define TdsSensorPin 1      //  ESP32-S3
+#define VREF 3.3        // แรงดันอ้างอิง ADC ของ ESP32-S3 (3.3V)
+#define SCOUNT 30           // จำนวนตัวอย่างสำหรับกรองสัญญาณรบกวน (Median Filter)
+DS18B20 ds(2);
+
+int analogBuffer[SCOUNT];
+int analogBufferTemp[SCOUNT];
+int analogBufferIndex = 0, copyIndex = 0;
+float averageVoltage = 0, tdsValue = 0, temperature = ds.getTempC(); // อุณหภูมิน้ำเริ่มต้น (°C)
+
+void setup()
+{
+  Serial.begin(115200);
+  pinMode(TdsSensorPin, INPUT);
+  analogReadResolution(12);               // กำหนดความละเอียด ADC เป็น 12-bit (0-4095)
+  analogSetPinAttenuation(TdsSensorPin, ADC_11db); // รองรับช่วงแรงดันอินพุตสูงสุด ~3.1V-3.3V
+}
+
+void loop()
+{
+
+  
+  static unsigned long analogSampleTimepoint = millis();
+  if (millis() - analogSampleTimepoint > 40U) // อ่านค่าทุก 40 มิลลิวินาที
+  {
+    analogSampleTimepoint = millis();
+    analogBuffer[analogBufferIndex] = analogRead(TdsSensorPin);
+    analogBufferIndex++;
+    if (analogBufferIndex == SCOUNT)
+      analogBufferIndex = 0;
+  }
+
+  static unsigned long printTimepoint = millis();
+  if (millis() - printTimepoint > 800U) // คำนวณและแสดงผลทุก 800 มิลลิวินาที
+  {
+    printTimepoint = millis();
+    for (copyIndex = 0; copyIndex < SCOUNT; copyIndex++)
+      analogBufferTemp[copyIndex] = analogBuffer[copyIndex];
+
+    // แปลงค่า ADC 12-bit (หาร 4096.0) เป็นค่าแรงดัน (Volt)
+    averageVoltage = getMedianNum(analogBufferTemp, SCOUNT) * (float)VREF / 4096.0;
+
+    // ชดเชยค่าตามอุณหภูมิ (อ้างอิงที่ 25°C)
+    float compensationCoefficient = 1.0 + 0.02 * (temperature - 25.0);
+    float compensationVoltage = averageVoltage / compensationCoefficient;
+
+    // แปลงแรงดัน (0 - 2.3V) เป็นค่า TDS (ppm)
+    tdsValue = (133.42 * compensationVoltage * compensationVoltage * compensationVoltage
+              - 255.86 * compensationVoltage * compensationVoltage
+              + 857.39 * compensationVoltage) * 0.5;
+
+    Serial.print("Voltage: ");
+    Serial.print(averageVoltage, 2);
+    Serial.print("V | TDS Value: ");
+    Serial.print(tdsValue, 0);
+    Serial.print(" ppm  ");
+     Serial.print(ds.getTempC(), 0);
+    Serial.println(" C");
+  }
+}
+
+int getMedianNum(int bArray[], int iFilterLen)
+{
+  int bTab[iFilterLen];
+  for (byte i = 0; i < iFilterLen; i++)
+    bTab[i] = bArray[i];
+  int i, j, bTemp;
+  for (j = 0; j < iFilterLen - 1; j++)
+  {
+    for (i = 0; i < iFilterLen - j - 1; i++)
+    {
+      if (bTab[i] > bTab[i + 1])
+      {
+        bTemp = bTab[i];
+        bTab[i] = bTab[i + 1];
+        bTab[i + 1] = bTemp;
+      }
+    }
+  }
+  if ((iFilterLen & 1) > 0)
+    bTemp = bTab[(iFilterLen - 1) / 2];
+  else
+    bTemp = (bTab[iFilterLen / 2] + bTab[iFilterLen / 2 - 1]) / 2;
+  return bTemp;
+} 
